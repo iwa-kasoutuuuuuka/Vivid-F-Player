@@ -8,10 +8,13 @@ import androidx.lifecycle.viewModelScope
 import com.example.videoplayer.data.manager.AppSettings
 import com.example.videoplayer.data.manager.SmbCredentialStore
 import com.example.videoplayer.data.model.VideoFile
+import com.example.videoplayer.data.model.VideoSortOrder
+import com.example.videoplayer.data.repository.CloudVideoRepository
 import com.example.videoplayer.data.repository.CompositeVideoRepository
 import com.example.videoplayer.data.repository.LocalVideoRepository
 import com.example.videoplayer.data.repository.SmbVideoRepository
 import com.example.videoplayer.util.NaturalOrderComparator
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -24,6 +27,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // 再生設定はアプリ全体で共有 / Playback settings are shared app-wide
     private val settings = AppSettings.getInstance(application)
     val stopPlaybackEvent = settings.stopPlaybackEvent
+    val folderSortOrderChanged = settings.folderSortOrderChanged
     val isBackgroundPlayEnabled = settings.isBackgroundPlayEnabled
     val isAutoPipEnabled = settings.isAutoPipEnabled
     val playbackSpeed = settings.playbackSpeed
@@ -35,8 +39,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isNightModeEnabled = settings.isNightModeEnabled
     val sleepTimerMinutes = settings.sleepTimerMinutes
 
+    private var rawVideoFiles: List<VideoFile> = emptyList()
+    private var loadFilesJob: Job? = null
+
     private val _videoFiles = MutableStateFlow<List<VideoFile>>(emptyList())
     val videoFiles: StateFlow<List<VideoFile>> = _videoFiles
+
+    private val _sortOrder = MutableStateFlow(VideoSortOrder.NAME_ASC)
+    val sortOrder: StateFlow<VideoSortOrder> = _sortOrder
 
     private val _folders = MutableStateFlow<List<Uri>>(emptyList())
     val folders: StateFlow<List<Uri>> = _folders
@@ -74,21 +84,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadFolders()
     }
 
+    fun addCloudVideos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        CloudVideoRepository.addVideos(getApplication(), uris)
+        val cloudUri = CloudVideoRepository.GOOGLE_DRIVE_FOLDER_URI
+        val currentSet = prefs.getStringSet("folder_uris", emptySet())?.toMutableSet() ?: mutableSetOf()
+        currentSet.add(cloudUri.toString())
+        prefs.edit().putStringSet("folder_uris", currentSet).apply()
+        loadFolders()
+        if (_currentFolderUri.value == cloudUri) {
+            loadFiles(cloudUri)
+        }
+    }
+
     fun removeFolder(uri: Uri) {
         val currentSet = prefs.getStringSet("folder_uris", emptySet())?.toMutableSet() ?: mutableSetOf()
         currentSet.remove(uri.toString())
         prefs.edit().putStringSet("folder_uris", currentSet).apply()
-        if (uri.scheme == "smb") {
-            credentialStore.remove(uri.toString(), currentSet)
-            SmbVideoRepository.clearCache(uri)
-        } else {
-            LocalVideoRepository.clearCache(uri)
-            if (uri.scheme == "content") {
-                runCatching {
-                    getApplication<Application>().contentResolver.releasePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
+        settings.removeFolderSortOrder(uri.toString())
+        when (uri.scheme) {
+            "smb" -> {
+                credentialStore.remove(uri.toString(), currentSet)
+                SmbVideoRepository.clearCache(uri)
+            }
+            CloudVideoRepository.CLOUD_SCHEME -> {
+                CloudVideoRepository.clearAll(getApplication())
+            }
+            else -> {
+                LocalVideoRepository.clearCache(uri)
+                if (uri.scheme == "content") {
+                    runCatching {
+                        getApplication<Application>().contentResolver.releasePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
                 }
             }
         }
@@ -96,13 +126,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setFolder(uri: Uri) {
+        if (_currentFolderUri.value != uri) {
+            rawVideoFiles = emptyList()
+            _videoFiles.value = emptyList()
+        }
         _currentFolderUri.value = uri
+        _sortOrder.value = settings.getFolderSortOrder(uri.toString())
         loadFiles(uri)
     }
 
+    fun setSortOrder(order: VideoSortOrder) {
+        _sortOrder.value = order
+        _currentFolderUri.value?.let { uri ->
+            settings.setFolderSortOrder(uri.toString(), order)
+        }
+        _videoFiles.value = order.sort(rawVideoFiles)
+    }
+
+    fun getFolderSortOrder(folderUri: String): VideoSortOrder = settings.getFolderSortOrder(folderUri)
+
     private fun loadFiles(uri: Uri) {
-        viewModelScope.launch {
-            _videoFiles.value = repository.getVideoFiles(uri)
+        loadFilesJob?.cancel()
+        loadFilesJob = viewModelScope.launch {
+            val fetched = repository.getVideoFiles(uri)
+            rawVideoFiles = fetched
+            _videoFiles.value = _sortOrder.value.sort(fetched)
         }
     }
 

@@ -28,6 +28,12 @@ class FolderListFragment : Fragment() {
         uri?.let { (activity as? MainActivity)?.onFolderSelected(it) }
     }
 
+    private val selectCloudVideosLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addCloudVideos(uris)
+        }
+    }
+
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         _binding = FragmentFolderListBinding.inflate(inflater, container, false)
         return binding.root
@@ -64,6 +70,10 @@ class FolderListFragment : Fragment() {
 
         binding.btnAddSmbFolder.setOnClickListener {
             showAddSmbDialog()
+        }
+
+        binding.btnAddCloudVideos.setOnClickListener {
+            selectCloudVideosLauncher.launch(arrayOf("video/*"))
         }
     }
 

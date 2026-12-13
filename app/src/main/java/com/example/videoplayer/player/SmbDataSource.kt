@@ -19,8 +19,15 @@ class SmbDataSource(
     private var bytesRemaining: Long = 0
     private var opened = false
 
+    // 256KB 先読みバッファ: ExoPlayer の小チャンク要求をまとめて読み込み、SMB 往復(RTT)を大幅削減
+    private val readAheadBuffer = ByteArray(READ_AHEAD_BUFFER_SIZE)
+    private var bufferPos = 0
+    private var bufferLimit = 0
+
     override fun open(dataSpec: DataSpec): Long {
         uri = dataSpec.uri
+        bufferPos = 0
+        bufferLimit = 0
         transferInitializing(dataSpec)
 
         try {
@@ -58,34 +65,71 @@ class SmbDataSource(
         if (length == 0) return 0
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
 
-        val bytesToRead = if (bytesRemaining == C.LENGTH_UNSET.toLong()) {
+        val maxReadable = if (bytesRemaining == C.LENGTH_UNSET.toLong()) {
             length
         } else {
-            Math.min(bytesRemaining, length.toLong()).toInt()
+            minOf(bytesRemaining, length.toLong()).toInt()
         }
 
-        val bytesRead = try {
-            file?.read(buffer, offset, bytesToRead) ?: -1
+        // 1. 先読みバッファに残りがあれば即座にメモリコピーで返却（ネットワーク往復ゼロ）
+        val bufferedAvailable = bufferLimit - bufferPos
+        if (bufferedAvailable > 0) {
+            val toCopy = minOf(bufferedAvailable, maxReadable)
+            System.arraycopy(readAheadBuffer, bufferPos, buffer, offset, toCopy)
+            bufferPos += toCopy
+            if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
+                bytesRemaining -= toCopy
+            }
+            bytesTransferred(toCopy)
+            return toCopy
+        }
+
+        // 2. バッファが空で、かつ大きな読み込み要求なら直接読み込む
+        if (maxReadable >= READ_AHEAD_BUFFER_SIZE) {
+            val bytesRead = try {
+                file?.read(buffer, offset, maxReadable) ?: -1
+            } catch (e: IOException) {
+                throw SmbDataSourceException(e)
+            }
+            if (bytesRead <= 0) return C.RESULT_END_OF_INPUT
+            if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
+                bytesRemaining -= bytesRead
+            }
+            bytesTransferred(bytesRead)
+            return bytesRead
+        }
+
+        // 3. SMB から最大 256KB を一括先読みしてバッファに補充
+        val fetchSize = if (bytesRemaining == C.LENGTH_UNSET.toLong()) {
+            READ_AHEAD_BUFFER_SIZE
+        } else {
+            minOf(bytesRemaining, READ_AHEAD_BUFFER_SIZE.toLong()).toInt()
+        }
+        val fetched = try {
+            file?.read(readAheadBuffer, 0, fetchSize) ?: -1
         } catch (e: IOException) {
             throw SmbDataSourceException(e)
         }
+        if (fetched <= 0) return C.RESULT_END_OF_INPUT
 
-        if (bytesRead == -1) {
-            return C.RESULT_END_OF_INPUT
-        }
-
+        bufferPos = 0
+        bufferLimit = fetched
+        val toCopy = minOf(fetched, maxReadable)
+        System.arraycopy(readAheadBuffer, 0, buffer, offset, toCopy)
+        bufferPos = toCopy
         if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
-            bytesRemaining -= bytesRead
+            bytesRemaining -= toCopy
         }
-        
-        bytesTransferred(bytesRead)
-        return bytesRead
+        bytesTransferred(toCopy)
+        return toCopy
     }
 
     override fun getUri(): Uri? = uri
 
     override fun close() {
         uri = null
+        bufferPos = 0
+        bufferLimit = 0
         try {
             file?.close()
         } catch (e: IOException) {
@@ -97,6 +141,10 @@ class SmbDataSource(
                 transferEnded()
             }
         }
+    }
+
+    companion object {
+        private const val READ_AHEAD_BUFFER_SIZE = 256 * 1024
     }
 
     class SmbDataSourceException(cause: IOException) : IOException(cause)

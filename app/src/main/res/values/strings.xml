@@ -52,4 +52,13 @@ Depending on the Android version or device, background playback may stop. Please
     <string name="orientation_landscape">横画面固定 / Landscape</string>
     <string name="orientation_portrait">縦画面固定 / Portrait</string>
     <string name="orientation_auto">自動回転 / Auto Rotate</string>
+    <string name="sort_files">並び替え / Sort</string>
+    <string name="sort_name_asc">名前順 (昇順) / Name (A→Z)</string>
+    <string name="sort_name_desc">名前順 (降順) / Name (Z→A)</string>
+    <string name="sort_date_desc">更新日時 (新しい順) / Date (Newest)</string>
+    <string name="sort_date_asc">更新日時 (古い順) / Date (Oldest)</string>
+    <string name="sort_size_desc">サイズ (大きい順) / Size (Largest)</string>
+    <string name="sort_size_asc">サイズ (小さい順) / Size (Smallest)</string>
+    <string name="add_cloud_videos">Google Drive / 動画を追加</string>
+    <string name="cloud_folder_name">Google Drive / クラウド動画</string>
 </resources>

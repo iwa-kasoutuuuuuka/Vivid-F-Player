@@ -6,13 +6,16 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.example.videoplayer.R
 import com.example.videoplayer.data.manager.ResumeManager
+import com.example.videoplayer.data.model.VideoSortOrder
 import com.example.videoplayer.databinding.FragmentFileListBinding
 import com.example.videoplayer.ui.player.PlayerActivity
 import kotlinx.coroutines.flow.collectLatest
@@ -23,6 +26,8 @@ class FileListFragment : Fragment() {
     private val binding get() = _binding!!
     private val viewModel: MainViewModel by viewModels()
     private lateinit var adapter: FileListAdapter
+    private var shouldScrollToTop = false
+    private var sortDialog: AlertDialog? = null
 
     companion object {
         fun newInstance(uri: Uri) = FileListFragment().apply {
@@ -65,9 +70,16 @@ class FileListFragment : Fragment() {
         binding.recyclerView.setHasFixedSize(true)
         binding.recyclerView.setItemViewCacheSize(20)
 
-        binding.tvFolderName.text = folderUri.lastPathSegment
+        binding.tvFolderName.text = if (folderUri.scheme == com.example.videoplayer.data.repository.CloudVideoRepository.CLOUD_SCHEME) {
+            getString(R.string.cloud_folder_name)
+        } else {
+            folderUri.lastPathSegment
+        }
         binding.btnBack.setOnClickListener {
             parentFragmentManager.popBackStack()
+        }
+        binding.btnSort.setOnClickListener {
+            showSortDialog()
         }
         binding.btnSettings.setOnClickListener {
             SettingsBottomSheet().show(parentFragmentManager, "settings")
@@ -77,21 +89,60 @@ class FileListFragment : Fragment() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
                 viewModel.videoFiles.collectLatest { files ->
-                    adapter.submitList(files)
+                    val scrollToTop = shouldScrollToTop
+                    shouldScrollToTop = false
+                    adapter.submitList(files) {
+                        if (scrollToTop && _binding != null) {
+                            binding.recyclerView.scrollToPosition(0)
+                        }
+                    }
                 }
             }
         }
     }
 
+    private fun showSortDialog() {
+        val options = VideoSortOrder.entries
+        val labels = options.map { order ->
+            when (order) {
+                VideoSortOrder.NAME_ASC -> getString(R.string.sort_name_asc)
+                VideoSortOrder.NAME_DESC -> getString(R.string.sort_name_desc)
+                VideoSortOrder.DATE_DESC -> getString(R.string.sort_date_desc)
+                VideoSortOrder.DATE_ASC -> getString(R.string.sort_date_asc)
+                VideoSortOrder.SIZE_DESC -> getString(R.string.sort_size_desc)
+                VideoSortOrder.SIZE_ASC -> getString(R.string.sort_size_asc)
+            }
+        }.toTypedArray()
+
+        val currentIndex = options.indexOf(viewModel.sortOrder.value).coerceAtLeast(0)
+
+        sortDialog?.dismiss()
+        sortDialog = AlertDialog.Builder(requireContext())
+            .setTitle(R.string.sort_files)
+            .setSingleChoiceItems(labels, currentIndex) { dialog, which ->
+                val selected = options[which]
+                if (selected != viewModel.sortOrder.value) {
+                    shouldScrollToTop = true
+                    viewModel.setSortOrder(selected)
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setOnDismissListener { sortDialog = null }
+            .show()
+    }
+
     override fun onResume() {
         super.onResume()
-        // 再生画面から戻った時に進捗バーを更新（リスト内容は同じなのでDiffUtilでは再描画されない）
-        // Refresh progress bars after returning from the player; DiffUtil sees identical items and skips rebinding
-        if (::adapter.isInitialized) adapter.notifyDataSetChanged()
+        // 再生画面から戻った時に進捗バーと未視聴バッジのみを軽量更新（サムネイルは再描画しない）
+        // Lightweight partial refresh of progress/unwatched badge without rebinding thumbnails
+        if (::adapter.isInitialized) adapter.refreshProgress()
     }
 
     override fun onDestroyView() {
         super.onDestroyView()
+        sortDialog?.dismiss()
+        sortDialog = null
         _binding = null
     }
 }

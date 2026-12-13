@@ -68,7 +68,7 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var binding: ActivityPlayerBinding
     private val viewModel: MainViewModel by viewModels()
     private lateinit var playerManager: PlayerManager
-    private lateinit var videoRepository: VideoRepository
+    private lateinit var videoRepository: CompositeVideoRepository
     private var videoList: List<VideoFile> = emptyList()
     private var currentIndex: Int = -1
     private var folderUri: String? = null
@@ -261,6 +261,16 @@ class PlayerActivity : AppCompatActivity() {
                 binding.viewNightOverlay.visibility = if (it) View.VISIBLE else View.GONE
             }
         }
+        lifecycleScope.launch {
+            viewModel.folderSortOrderChanged.collect { (changedFolderUri, newOrder) ->
+                if (changedFolderUri == folderUri && videoList.isNotEmpty()) {
+                    videoList = newOrder.sort(videoList)
+                    currentVideoUri?.let { uri ->
+                        currentIndex = videoList.indexOfFirst { it.uri == uri }
+                    }
+                }
+            }
+        }
     }
 
     private fun setupPlaybackButtonAnimations() {
@@ -281,44 +291,85 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun handleIntent() {
-        val videoUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val externalUri = if (intent.action == Intent.ACTION_VIEW) intent.data else null
+        val videoUri = externalUri ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra("video_uri", Uri::class.java)
         } else {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra<Uri>("video_uri")
         }
-        folderUri = intent.getStringExtra("folder_uri")
+        folderUri = if (externalUri != null) null else intent.getStringExtra("folder_uri")
 
         playJob?.cancel()
         folderUri?.let { uriString ->
-            playJob = lifecycleScope.launch {
-                videoList = videoRepository.getVideoFiles(Uri.parse(uriString))
+            val parsedFolder = Uri.parse(uriString)
+            val sortOrder = viewModel.getFolderSortOrder(uriString)
+            val cached = videoRepository.getCachedVideoFiles(parsedFolder)
+
+            if (cached != null) {
+                // キャッシュヒット: 0ms で即時再生開始
+                videoList = sortOrder.sort(cached)
                 val idx = videoList.indexOfFirst { it.uri == videoUri }
                 if (idx != -1) {
                     playVideo(idx)
                 } else if (videoUri != null) {
-                    currentIndex = -1
-                    currentVideoUri = videoUri
-                    currentFileName = videoUri.lastPathSegment
-                    updateFileNameDisplay()
-                    val savedPos = resumeManager.getFileResumePosition(videoUri.toString())
-                    val savedDur = resumeManager.getFileDuration(videoUri.toString())
-                    val pos = if (savedDur > 0 && savedPos >= savedDur - 3000) 0L else savedPos
-                    playerManager.play(videoUri, pos)
+                    playSingleUri(videoUri)
+                }
+            } else {
+                // キャッシュミス時でも、対象動画URIがあれば即座に再生開始し、裏でプレイリストを取得
+                if (videoUri != null) {
+                    playSingleUri(videoUri)
+                }
+                playJob = lifecycleScope.launch {
+                    val fetched = videoRepository.getVideoFiles(parsedFolder)
+                    videoList = sortOrder.sort(fetched)
+                    val idx = videoList.indexOfFirst { it.uri == videoUri }
+                    if (idx != -1) {
+                        currentIndex = idx
+                        currentFileName = videoList[idx].name
+                        updateFileNameDisplay()
+                        if (videoUri == null) {
+                            playVideo(idx)
+                        }
+                    }
                 }
             }
         } ?: run {
-            videoUri?.let {
-                currentIndex = -1
-                currentVideoUri = it
-                currentFileName = it.lastPathSegment
-                updateFileNameDisplay()
-                val savedPos = resumeManager.getFileResumePosition(it.toString())
-                val savedDur = resumeManager.getFileDuration(it.toString())
-                val pos = if (savedDur > 0 && savedPos >= savedDur - 3000) 0L else savedPos
-                playerManager.play(it, pos)
+            videoUri?.let { playSingleUri(it) }
+        }
+    }
+
+    private fun playSingleUri(uri: Uri) {
+        currentIndex = -1
+        currentVideoUri = uri
+        currentFileName = resolveDisplayName(uri)
+        updateFileNameDisplay()
+        val savedPos = resumeManager.getFileResumePosition(uri.toString())
+        val savedDur = resumeManager.getFileDuration(uri.toString())
+        val pos = if (savedDur > 0 && savedPos >= savedDur - 3000) 0L else savedPos
+        playerManager.play(uri, pos)
+    }
+
+    private fun resolveDisplayName(uri: Uri): String {
+        if (uri.scheme == "content") {
+            runCatching {
+                contentResolver.query(
+                    uri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0 && !cursor.isNull(idx)) {
+                            cursor.getString(idx)?.let { return it }
+                        }
+                    }
+                }
             }
         }
+        return uri.lastPathSegment ?: "Video"
     }
 
     private val playerListener = object : Player.Listener {
@@ -377,8 +428,16 @@ class PlayerActivity : AppCompatActivity() {
     private val abLoopHandler = Handler(Looper.getMainLooper())
     private val abLoopRunnable = object : Runnable {
         override fun run() {
+            if (abLoopState != ABLoopState.SET_B) return
             checkABLoop()
             abLoopHandler.postDelayed(this, 500)
+        }
+    }
+
+    private fun updateABLoopTimer() {
+        abLoopHandler.removeCallbacks(abLoopRunnable)
+        if (abLoopState == ABLoopState.SET_B) {
+            abLoopHandler.postDelayed(abLoopRunnable, 500)
         }
     }
 
@@ -423,6 +482,7 @@ class PlayerActivity : AppCompatActivity() {
             abLoopB = -1L
             abLoopState = ABLoopState.OFF
             updateABLoopButtonUI()
+            updateABLoopTimer()
 
             // Reset Zoom
             applyZoom(1.0f)
@@ -655,6 +715,7 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
         updateABLoopButtonUI()
+        updateABLoopTimer()
     }
 
     private fun updateABLoopButtonUI() {
@@ -738,9 +799,15 @@ class PlayerActivity : AppCompatActivity() {
                 binding.playerSeekBar.progress = 0
                 binding.playerSeekBar.secondaryProgress = 0
             }
-            binding.tvCurrentTime.text = formatTime(effectivePosition)
+            val formattedPos = formatTime(effectivePosition)
+            if (binding.tvCurrentTime.text != formattedPos) {
+                binding.tvCurrentTime.text = formattedPos
+            }
         }
-        binding.tvTotalDuration.text = formatTime(duration)
+        val formattedDur = formatTime(duration)
+        if (binding.tvTotalDuration.text != formattedDur) {
+            binding.tvTotalDuration.text = formattedDur
+        }
     }
 
     private fun enterPocketMode() {
@@ -1088,7 +1155,7 @@ class PlayerActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         binding.playerView.player = playerManager.player
-        abLoopHandler.post(abLoopRunnable)
+        updateABLoopTimer()
         if (binding.controlsLayout.visibility == View.VISIBLE) {
             updateStatusInfo()
             statusUpdateHandler.post(statusUpdateRunnable)

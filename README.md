@@ -4,7 +4,7 @@
 A video player app for Android, designed for modern aesthetics and ease of use.
 
 ## バージョン情報 (Version Info)
-- **Current Version**: v1.2.25
+- **Current Version**: v1.2.26
 - **Latest Build**: [`app-debug.apk`](app/build/outputs/apk/debug/app-debug.apk) ([直接ダウンロード / Direct Download](https://github.com/iwa-kasoutuuuuuka/Vivid-F-Player/raw/main/app/build/outputs/apk/debug/app-debug.apk))
 
 Androidの端末内(SDカード含む)のフォルダや、NAS等のSMB共有フォルダを設定して、ファイル名順に動画ファイルを連続再生するだけ。
@@ -44,8 +44,10 @@ It supports multi-folder management, continuous playback in alphabetical order, 
 - **🔊 音響強化 / Enhanced Audio**:
   - **ボイスブースト (Voice Boost)**: `LoudnessEnhancer` により、焚き火や屋外の環境音の中でもセリフ・人の声をくっきり強調。 / Boost speech frequencies over ambient noise using hardware audiofx.
   - **音声トラック切り替え (Audio Track Selection)**: 主音声/副音声や多言語音声トラックをダイアログから手軽に選択可能。 / Easily switch audio streams and secondary audio.
-- **📂 マルチフォルダ管理＆動画サムネイル / Folder & Video Management**:
-  - **動画サムネイル表示 (Video Thumbnails & Memory Cache)**: 各ファイルのプレビュー画像を16:9角丸カードで美しく表示。LruCacheとOS最適化API（`ContentResolver.loadThumbnail`）により、メモリ消費を最小化しながら高速表示（SMB動画は爆速走査を最優先するためスキップ）。 / Fast in-memory cached 16:9 video thumbnails for local storage.
+- **📂 マルチフォルダ管理・ソート・動画サムネイル / Folder Management, Sorting & Thumbnails**:
+  - **フォルダ内ソート機能 (Folder Sort)**: 動画一覧のソートボタンから、名前順（昇順/降順・自然順）、更新日時（新しい順/古い順）、ファイルサイズ（大きい順/小さい順）を切り替え可能。設定はフォルダごとに保存され、連続再生順にも即時反映。 / Sort files per folder by Name (Natural Asc/Desc), Date (Newest/Oldest), or Size (Largest/Smallest), synced immediately with continuous playback order.
+  - **動画サムネイル表示 (Video Thumbnails & Disk/Memory Cache)**: 各ファイルのプレビュー画像を16:9角丸カードで美しく表示。メモリキャッシュ＋ディスクキャッシュ＋3並列制限＋失敗キャッシュにより、高速スクロール時もカクつかず瞬時に表示。 / Fast memory + disk cached 16:9 video thumbnails with bounded concurrency and negative caching.
+  - **☁️ Google Drive / クラウド動画再生 (Google Drive & Cloud Playback)**: OAuth設定不要で、アプリ内の「Google Drive / 動画を追加」から複数動画を選択して連続再生・ソートに対応。さらに Google Drive アプリから「他のアプリで開く」での直接再生（`ACTION_VIEW`）にも対応。 / Play Google Drive videos directly via SAF multi-pick playlists or "Open with Vivid F Player" (`ACTION_VIEW`) without OAuth setup.
   - ローカルおよびSMBフォルダを複数登録・管理可能。 / Register multiple local or SMB folders.
   - 未再生の動画に鮮やかな「未視聴 (NEW)」バッジを表示。進捗バーと合わせて視聴状況が一目で把握可能。 / Unwatched video badge and resume progress bars.
 - **🌐 SMBストリーミング / SMB Streaming**: NAS等のSMB共有から直接再生。認証情報は Android Keystore で暗号化して保存。 / Play directly from SMB shares; credentials are encrypted with the Android Keystore.
@@ -203,6 +205,20 @@ Depending on the Android version or device (Xperia, Samsung, AQUOS, etc.), softw
    バックグラウンド再生の制御には通知権限が必要です。 / Notification permission is required for background playback control.
 
 ## 🔄 更新履歴 / Update History
+
+### v1.2.26 (2026-12-13)
+- **フォルダ内ソート機能の追加 / Folder Sorting**:
+  * 動画一覧のツールバーにソートボタン（並び替えダイアログ）を追加。名前順（昇順/降順・自然順）、更新日時（新しい順/古い順）、ファイルサイズ（大きい順/小さい順）に対応。 / Added toolbar sort button with 6 sort orders (Natural Name Asc/Desc, Date Newest/Oldest, Size Largest/Smallest).
+  * ソート順はフォルダ単位で保存され、PiP・バックグラウンド再生中を含め連続再生のプレイリスト順へ即時同期。再スキャンなしでメモリ上から瞬時に並び替え。 / Sort order persists per folder and syncs immediately with continuous playback (including during PiP/background play) without re-scanning storage.
+- **Google Drive / クラウド動画再生に対応 / Google Drive & Cloud Video Playback**:
+  * フォルダ一覧画面に「Google Drive / 動画を追加」ボタンを追加。SAF（`OpenMultipleDocuments`）経由で複数動画を登録し、連続再生・ソート・レジュームに対応（`CloudVideoRepository`）。 / Added "Google Drive / Add Videos" button via SAF `OpenMultipleDocuments` with full playlist, sort, and resume support.
+  * Google Drive アプリ等からの「他のアプリで開く」（`ACTION_VIEW` / `video/*`）による直接再生に対応。 / Added `ACTION_VIEW` intent support for direct playback from Google Drive and other apps.
+- **パフォーマンス大幅改善（サクサク化） / Major Performance Optimizations**:
+  * **タップ即再生＆動画リストキャッシュ**: ローカル・SMB・クラウドの動画リストをプロセス共有キャッシュ（TTL 60秒）化し、キャッシュミス時も対象動画を先行再生しつつ裏でプレイリストを取得することでタップ後の待ち時間を最小化。 / Added 60s shared video-list cache and immediate playback launch with background playlist fetch.
+  * **SMB 256KB 先読みバッファ**: `SmbDataSource` に 256KB の先読みバッファを実装し、SMB ネットワーク往復（RTT）を大幅削減。 / Added 256KB read-ahead buffering in `SmbDataSource` for smoother SMB streaming and seeking.
+  * **サムネイル生成の最適化**: 同時デコード数を 3 並列に制限（`limitedParallelism(3)`）し、失敗URIのネガティブキャッシュおよび `cacheDir` ディスクキャッシュを追加。 / Bounded thumbnail decoding to 3 concurrent workers with negative caching and JPEG disk cache.
+  * **一覧・再生UIの軽量化＆R8設定**: 一覧画面の `onResume()` を進捗バー・未視聴バッジのみの Payload 部分更新へ変更し、`ResumeManager` を共有化。再生画面の ABループ監視タイマーを必要な間のみ稼働させ、R8 リリース最適化設定（`proguard-rules.pro`）を整備。 / Switched file list resume refresh to payload-only updates, gated AB-loop polling timer, and added R8 release rules.
+  * **ユニットテスト追加**: `VideoSortOrderTest`（JUnit 4）を追加して全ソート順と境界値を検証。 / Added `VideoSortOrderTest` unit tests.
 
 ### v1.2.24 (2026-10-26)
 - **セキュリティ・脆弱性対策の強化 / Security & Vulnerability Hardening**:

@@ -19,6 +19,16 @@ class LocalVideoRepository(private val context: Context) : VideoRepository {
         // プロセス全体で共有する字幕キャッシュ: folderUri -> List<Pair<SubtitleName, SubtitleUri>>
         private val subtitleCache = ConcurrentHashMap<String, List<Pair<String, Uri>>>()
 
+        // プロセス全体で共有する動画リストキャッシュ: folderUri -> Pair<TimestampMs, List<VideoFile>>
+        private val videoCache = ConcurrentHashMap<String, Pair<Long, List<VideoFile>>>()
+        private const val CACHE_TTL_MS = 60_000L
+
+        fun getCachedVideoFiles(folderUri: Uri): List<VideoFile>? {
+            val entry = videoCache[folderUri.toString()] ?: return null
+            if (System.currentTimeMillis() - entry.first > CACHE_TTL_MS) return null
+            return entry.second
+        }
+
         fun isSubtitleForVideo(subtitleFileName: String, videoBaseName: String): Boolean {
             val subBase = subtitleFileName.substringBeforeLast('.')
             return subBase.equals(videoBaseName, ignoreCase = true) ||
@@ -27,19 +37,25 @@ class LocalVideoRepository(private val context: Context) : VideoRepository {
         }
 
         fun clearCache(folderUri: Uri) {
-            subtitleCache.remove(folderUri.toString())
+            val key = folderUri.toString()
+            subtitleCache.remove(key)
+            videoCache.remove(key)
         }
     }
 
     override suspend fun getVideoFiles(folderUri: Uri): List<VideoFile> = withContext(Dispatchers.IO) {
         val folderKey = folderUri.toString()
+        getCachedVideoFiles(folderUri)?.let { return@withContext it }
+
         val videoList = mutableListOf<VideoFile>()
         val subtitleList = mutableListOf<Pair<String, Uri>>()
 
         val queried = tryFastQuery(folderUri, videoList, subtitleList)
         if (queried) {
+            val sorted = videoList.sortedWith { a, b -> NaturalOrderComparator.compare(a.name, b.name) }
             subtitleCache[folderKey] = subtitleList
-            return@withContext videoList.sortedWith { a, b -> NaturalOrderComparator.compare(a.name, b.name) }
+            videoCache[folderKey] = System.currentTimeMillis() to sorted
+            return@withContext sorted
         }
 
         // フォールバック: 従来の DocumentFile 方式
@@ -66,8 +82,10 @@ class LocalVideoRepository(private val context: Context) : VideoRepository {
                 }
             }
         }
+        val sorted = videoList.sortedWith { a, b -> NaturalOrderComparator.compare(a.name, b.name) }
         subtitleCache[folderKey] = subtitleList
-        videoList.sortedWith { a, b -> NaturalOrderComparator.compare(a.name, b.name) }
+        videoCache[folderKey] = System.currentTimeMillis() to sorted
+        sorted
     }
 
     private fun tryFastQuery(

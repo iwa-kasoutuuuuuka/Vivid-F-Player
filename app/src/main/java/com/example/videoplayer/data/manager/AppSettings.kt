@@ -2,6 +2,7 @@ package com.example.videoplayer.data.manager
 
 import android.content.Context
 import androidx.media3.common.Player
+import com.example.videoplayer.data.model.VideoSortOrder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -57,6 +58,9 @@ class AppSettings private constructor(context: Context) {
     private val _stopPlaybackEvent = MutableSharedFlow<Unit>()
     val stopPlaybackEvent: SharedFlow<Unit> = _stopPlaybackEvent.asSharedFlow()
 
+    private val _folderSortOrderChanged = MutableSharedFlow<Pair<String, VideoSortOrder>>(extraBufferCapacity = 1)
+    val folderSortOrderChanged: SharedFlow<Pair<String, VideoSortOrder>> = _folderSortOrderChanged.asSharedFlow()
+
     private var sleepTimerJob: Job? = null
 
     fun setBackgroundPlayEnabled(enabled: Boolean) {
@@ -102,6 +106,20 @@ class AppSettings private constructor(context: Context) {
     fun setNightModeEnabled(enabled: Boolean) {
         _isNightModeEnabled.value = enabled
         prefs.edit().putBoolean("night_mode", enabled).apply()
+    }
+
+    fun getFolderSortOrder(folderUri: String): VideoSortOrder {
+        val key = prefs.getString("sort_order_$folderUri", null)
+        return VideoSortOrder.fromKey(key)
+    }
+
+    fun setFolderSortOrder(folderUri: String, order: VideoSortOrder) {
+        prefs.edit().putString("sort_order_$folderUri", order.name).apply()
+        _folderSortOrderChanged.tryEmit(folderUri to order)
+    }
+
+    fun removeFolderSortOrder(folderUri: String) {
+        prefs.edit().remove("sort_order_$folderUri").apply()
     }
 
     /**
