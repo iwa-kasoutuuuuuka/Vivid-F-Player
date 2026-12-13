@@ -325,11 +325,21 @@ class PlayerActivity : AppCompatActivity() {
                     videoList = sortOrder.sort(fetched)
                     val idx = videoList.indexOfFirst { it.uri == videoUri }
                     if (idx != -1) {
+                        val video = videoList[idx]
                         currentIndex = idx
-                        currentFileName = videoList[idx].name
+                        currentFileName = video.name
                         updateFileNameDisplay()
                         if (videoUri == null) {
                             playVideo(idx)
+                        } else {
+                            // 先行再生時に字幕ファイルが存在していれば、現在位置を維持して字幕を適用
+                            val subtitleConfigs = videoRepository
+                                .getSubtitleFiles(parsedFolder, video.name)
+                                .map { createSubtitleConfig(it) }
+                            if (subtitleConfigs.isNotEmpty() && currentVideoUri == video.uri) {
+                                val currentPos = playerManager.player.currentPosition.coerceAtLeast(0L)
+                                playerManager.play(video, subtitleConfigs, currentPos)
+                            }
                         }
                     }
                 }

@@ -95,8 +95,12 @@ object ThumbnailLoader {
 
     private fun saveToDisk(file: File, bitmap: Bitmap) {
         runCatching {
-            FileOutputStream(file).use { out ->
+            val tmp = File(file.parentFile, "${file.name}.${Thread.currentThread().id}.tmp")
+            FileOutputStream(tmp).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
+            }
+            if (!tmp.renameTo(file)) {
+                tmp.delete()
             }
         }
     }

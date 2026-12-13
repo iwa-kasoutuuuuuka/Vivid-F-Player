@@ -91,7 +91,8 @@ class SmbDataSource(
             } catch (e: IOException) {
                 throw SmbDataSourceException(e)
             }
-            if (bytesRead <= 0) return C.RESULT_END_OF_INPUT
+            if (bytesRead == -1) return C.RESULT_END_OF_INPUT
+            if (bytesRead == 0) return 0
             if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
                 bytesRemaining -= bytesRead
             }
@@ -110,7 +111,8 @@ class SmbDataSource(
         } catch (e: IOException) {
             throw SmbDataSourceException(e)
         }
-        if (fetched <= 0) return C.RESULT_END_OF_INPUT
+        if (fetched == -1) return C.RESULT_END_OF_INPUT
+        if (fetched == 0) return 0
 
         bufferPos = 0
         bufferLimit = fetched
